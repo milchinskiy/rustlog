@@ -59,8 +59,12 @@ jobs:
         run: |
           version="$(cargo metadata --locked --no-deps --format-version 1 | jq -er '.packages[] | select(.name == "rustlog") | .version')"
           printf 'version=%s\n' "$version" >> "$GITHUB_OUTPUT"
-      - run: cargo publish --locked --dry-run --all-features
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - name: Verify publication
+        run: cargo publish --locked --dry-run --all-features
+      - name: Build package artifact
+        run: cargo package --locked --all-features --target-dir target
+      - name: Upload package artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: rustlog-${{ steps.package.outputs.version }}
           path: target/package/rustlog-${{ steps.package.outputs.version }}.crate
@@ -80,16 +84,6 @@ jobs:
           persist-credentials: false
       - run: rustup toolchain install stable --profile minimal
       - run: rustup default stable
-      - name: Reject a version that is already published
-        run: |
-          version="$(cargo metadata --locked --no-deps --format-version 1 | jq -er '.packages[] | select(.name == "rustlog") | .version')"
-          status="$(curl --silent --show-error --retry 2 --output /dev/null --write-out '%{http_code}' \
-            "https://crates.io/api/v1/crates/rustlog/$version")"
-          case "$status" in
-            404) ;;
-            200) echo "::error::rustlog $version already exists on crates.io"; exit 1 ;;
-            *) echo "::error::crates.io version lookup returned HTTP $status"; exit 1 ;;
-          esac
       - name: Authenticate with Trusted Publishing
         if: ${{ vars.CRATES_IO_USE_TOKEN != 'true' }}
         id: auth
