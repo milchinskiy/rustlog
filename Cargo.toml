@@ -1,40 +1,44 @@
 [package]
-rust-version = "1.70"
-edition = "2021"
 name = "rustlog"
-version = "0.3.2"
-license = "MIT OR Apache-2.0"
-description = "A small, dependency-light logging crate with a pragmatic API, color (optional), groups, and a scope timer"
-repository = "https://github.com/milchinskiy/rustlog"
-homepage = "https://github.com/milchinskiy/rustlog"
-keywords = ["logger", "logging", "log"]
-categories = ["development-tools::debugging"]
+version = "0.4.0"
+edition = "2024"
+rust-version = "1.89"
+description = "Dependency-free by default, structured logging for Rust applications"
 readme = "README.md"
+repository = "https://github.com/milchinskiy/rustlog"
+license = "MIT OR Apache-2.0"
+keywords = ["logger", "logging", "structured"]
+categories = ["development-tools::debugging"]
+include = ["/src", "/tests", "/examples", "/benches", "/Cargo.toml", "/README.md", "/CHANGELOG.md", "/LICENSE-*"]
 
 [features]
-default = ["thread-id", "timestamp", "color", "file-line"]
+default = []
+json = []
+localtime = ["dep:time"]
+log = ["dep:log"]
+non-blocking = []
+rolling = []
+systemd = []
+tracing = ["dep:tracing", "dep:tracing-log", "dep:tracing-subscriber"]
 
-thread-id = []                     # include thread-id printing code
-timestamp = []                     # include timestamp printing code (UTC)
-color = []                         # include colorization code
-file-line = []                     # include file/line printing code
-localtime = ["dep:time"]           # opt-in local-time formatting via `time`
+[[example]]
+name = "async_rolling"
+required-features = ["non-blocking", "rolling"]
 
-[lints.clippy]
-pedantic = "warn"
-correctness = "warn"
-complexity = "warn"
-performance = "warn"
-nursery = "warn"
-style = "warn"
-cargo = "warn"
-redundant_pub_crate = "warn"
+[[example]]
+name = "integrations"
+required-features = ["json", "log", "tracing"]
+
+[[bench]]
+harness = false
+name = "pipeline"
 
 [dependencies]
+log = { version = "0.4.27", default-features = false, features = ["kv", "std"], optional = true }
+time = { version = "0.3.44", default-features = false, features = ["local-offset"], optional = true }
+tracing = { version = "0.1.41", default-features = false, features = ["std"], optional = true }
+tracing-log = { version = "0.2", default-features = false, features = ["std"], optional = true }
+tracing-subscriber = { version = "0.3.19", default-features = false, features = ["registry"], optional = true }
 
-# Optional deps (kept out of default)
-[dependencies.time]
-version = "0.3"
-optional = true
-default-features = false
-features = ["formatting", "local-offset"]
+[dev-dependencies]
+serde_json = { version = "1", default-features = false, features = ["arbitrary_precision", "std"] }

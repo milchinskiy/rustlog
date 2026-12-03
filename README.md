@@ -1,260 +1,199 @@
-# rustlog
+# Rustlog
 
-A small, dependency-light logging crate with a pragmatic API, color (optional), groups, and a scope timer.
-
-## Features at a glance
-
-- **Macros:** `trace!`, `debug!`, `info!`, `warn!`, `error!`, `fatal!`
-- **Extras:** `info_group!(group, ...)`, `scope_time!(label, { ... })`
-- **Targets:** `Stdout`, `Stderr`, or a custom writer via `set_writer(...)` / `set_file(path)`
-- **Runtime toggles:** show time, thread id, file\:line, group
-- **Color (optional):** `Always` / `Never` / `Auto` (TTY detection for Stdout/Stderr)
-- **Env config:** `RUST_LOG_LEVEL`, `RUST_LOG_COLOR`, `RUST_LOG_SHOW_TID`, `RUST_LOG_SHOW_TIME`
-- **Compile-time floor:** `debug` includes `trace`, `release` may strip `trace`/`debug`
-
-> **MSRV:** Rust **1.70+** (uses `OnceLock` and `std::io::IsTerminal`).
-
----
-
-## Install
+This is a general-purpose Rust logging library with structured records,
+independent logger instances, and an explicit process-wide default. The core
+uses the standard library. Linux, Windows, and macOS are the target platforms.
+The minimum supported Rust version is **1.89**.
 
 ```toml
 [dependencies]
-rustlog = "x.x"
+rustlog = "0.4.0"
 ```
-
-### Feature flags
-
-- `color` — ANSI colors; `Auto` uses TTY detection for Stdout/Stderr
-- `timestamp` — prepend timestamp to each line
-- `localtime` *(optional, only if you enable it)* — with `timestamp`, format local time instead of UTC
-- `thread-id` — include thread id when enabled at runtime
-
-> If you don’t enable `color`, output never contains ANSI escapes.
-
----
 
 ## Quick start
 
 ```rust
-use rustlog::*;
-
-fn main() {
-    // Choose output early; first call wins (set-once semantics).
-    set_target(Target::Stderr); // default if unset
-    // set_file("/var/log/app.log").unwrap(); // or write to a file
-
-    // Configure runtime toggles
-    set_show_time(true);        // requires `timestamp` feature
-    set_show_thread_id(false);  // requires `thread-id` feature
-    set_show_file_line(true);
-
-    // Runtime level (compile-time floor still applies)
-    set_level(Level::Info);
-
-    info!("hello {}", 42);
-    warn!("heads up");
-    info_group!("net", "retry #{}", 3);
-
-    scope_time!("startup", {
-        // work …
-    }); // logs "took …" when the scope ends
+fn main() -> Result<(), rustlog::InitError> {
+    rustlog::init()?;
+    rustlog::info!(target: "network", status = 200, elapsed_ms = 42, "Request completed");
+    Ok(())
 }
 ```
 
-Typical output (UTC timestamp shown when `timestamp` is enabled; colors elided):
+`init()` installs a stderr logger at INFO and explicitly loads `RUST_LOG`.
+Global calls before installation do nothing. Local loggers use the same
+pipeline, and cloning a handle shares its destinations and filters.
 
+```rust,no_run
+use rustlog::{Destination, Filter, LevelFilter, Logger, TextFormatter, Timestamp, Value};
+
+# fn main() -> Result<(), Box<dyn std::error::Error>> {
+let logger = Logger::builder()
+    .filter("warn,worker=debug".parse::<Filter>()?)
+    .destination(Destination::file("worker.log"))
+    .destination(Destination::stderr().filter(LevelFilter::Warn)
+        .formatter(TextFormatter::default().timestamp(Timestamp::Off).location(true)))
+    .build()?;
+
+let endpoint = String::from("/api/orders");
+rustlog::debug!(logger: logger, target: "worker", endpoint = &endpoint, "Received request");
+rustlog::warn!(logger: logger, target: "worker", retry = Value::debug(&(2, 5)), "Retry scheduled");
+logger.flush()?;
+# Ok(())
+# }
 ```
-2025-09-25 12:34:56.789Z INFO <main.rs:15> hello 42
-2025-09-25 12:34:56.790Z WARN <main.rs:16> heads up
-2025-09-25 12:34:56.791Z INFO <main.rs:19> [net] retry #3
-2025-09-25 12:34:56.792Z INFO <main.rs:22> [startup] took 1.234 ms
-```
 
----
+Use `Destination::writer` for a custom sink. With no destinations configured,
+the builder uses stderr. Use `LoggerBuilder::try_init()` to build and install a
+configured logger or `Logger::install()` to install an existing handle.
 
-## Targets
+## Filtering
 
-Targets are **set once** for the process (internally `OnceLock`). Set them at program start.
+TRACE, DEBUG, INFO, WARN, and ERROR are available in debug and release builds.
+`LevelFilter::Off` disables a threshold. The logger filter must pass before
+any destination can accept a record. Destination filters default to TRACE.
+A native macro evaluates arguments and fields only when at least one
+destination accepts its severity and target. The default target is the calling
+module path.
+
+`RUST_LOG=warn,myapp=debug,myapp::network=trace` sets a WARN base with
+overrides for literal, case-sensitive target prefixes. The longest matching
+prefix wins. The same directive syntax works with `str::parse::<Filter>()`,
+as shown above.
+
+`LoggerBuilder::from_env()` opts in to loading the environment. A programmatic
+`filter()` or `level()` replaces the entire environment filter regardless of
+builder call order. `Logger::set_filter` and `set_destination_filter` replace
+runtime filters for future admissions.
+
+## Formatting and fields
+
+Text output is single-line by default. Use `TextFormatter` to select which
+metadata to show or implement `Formatter` for custom output. Set
+`Destination::color()` to override automatic terminal color.
+
+Structured fields support borrowed strings, characters, booleans, full-width
+signed and unsigned integers, floats, null, and deferred `Display` or
+`Debug`. The text formatter preserves field order and duplicate keys.
+The JSON formatter uses sorted object keys with last-value-wins semantics.
+Enable `json` and select `JsonFormatter` for one JSON object per line.
+User fields form a nested `fields` object. Duplicate keys use the last
+value. Optional values such as `Option<u64>` become null when absent.
+
+Timestamps default to RFC 3339 UTC. Use `Timestamp::Fixed` for an explicit
+offset or enable `localtime` to select `Timestamp::Local`. For systemd
+journal streams, enable `systemd` and select `SystemdFormatter`.
+
+## Errors and flushing
+
+Macros are best-effort. Use `Logger::log()` for failures known when the
+call returns, and `Logger::stats()` for cumulative counters. Call
+`Logger::flush()` to flush writers, wait for earlier queued records, and
+retrieve worker I/O errors. File flushes offer no durability guarantee.
+Enable `LoggerBuilder::retain_errors(true)` and read `Logger::diagnostics()`
+for bounded failure details from macros, adapters, and workers. Intentional
+queue drops are retained separately from operational failures.
+
+## Timing
 
 ```rust
-set_target(Target::Stdout);
-set_target(Target::Stderr);            // default
-set_file("app.log").unwrap();         // convenience: opens/creates + selects `Writer`
-
-// Custom sink (useful in tests):
-use std::io::Write;
-struct Mem(Vec<u8>);
-impl Write for Mem {
-    fn write(&mut self, b: &[u8]) -> std::io::Result<usize> { self.0.extend_from_slice(b); Ok(b.len()) }
-    fn flush(&mut self) -> std::io::Result<()> { Ok(()) }
-}
-set_writer(Box::new(Mem(Vec::new())));
-set_target(Target::Writer);
+# let logger = rustlog::Logger::builder().build().unwrap();
+let result = rustlog::scope_time!(logger: logger, target: "startup", "load settings", {
+    6 * 7
+});
+assert_eq!(result, 42);
 ```
 
-> With `ColorMode::Auto`, `Writer` is treated as non-TTY (no color). Force color with `ColorMode::Always` if you control the sink.
+Omit the block to time the remainder of a lexical scope. The timer emits an
+`elapsed_ns` field at drop, including on early return or unwind. Text output also appends a readable
+duration, for example `load settings took 1.234 ms`. Suspension
+time across `.await` is included. The label is evaluated only if the timer
+starts, and output uses the filters in effect when it ends.
 
----
+## Background output and rolling files
 
-## Levels & filtering
-
-- **Macros:** `trace!`, `debug!`, `info!`, `warn!`, `error!`, `fatal!`
-- **Compile-time floor:**
-  - `debug` builds include `trace`/`debug` code paths.
-  - `release` builds may compile out `trace`/`debug`; `info+` always remains.
-- **Runtime filter:** `set_level(Level::Info)` etc.
-
-A record is emitted if:
-
-```
-(level >= compile_time_min) && (level >= runtime_level)
-```
-
----
-
-## Groups & scope timer
+Enable `non-blocking` to put a destination's writer on a worker with a
+bounded queue. Choose `Backpressure::Block` to wait for space or
+`Backpressure::DropNewest` to reject records when the queue is full.
 
 ```rust
-info_group!("db", "query {}", "select 1");
-scope_time!("init", { /* code */ }); // logs "took …" at drop
+# #[cfg(all(feature = "rolling", feature = "non-blocking"))]
+# fn configure(dir: std::path::PathBuf) -> Result<(), Box<dyn std::error::Error>> {
+use rustlog::{Backpressure, Destination, Logger, Queue, RollingFile};
+use std::num::{NonZeroU64, NonZeroUsize};
+
+let files = RollingFile::new(
+    dir,
+    NonZeroU64::new(8 * 1024 * 1024).unwrap(),
+    NonZeroUsize::new(4).unwrap(),
+).prefix("myapp")?;
+let queue = Queue::new(
+    NonZeroUsize::new(256).unwrap(),
+    NonZeroUsize::new(64 * 1024).unwrap(),
+    Backpressure::DropNewest,
+);
+let logger = Logger::builder()
+    .destination(Destination::rolling(files).non_blocking(queue))
+    .build()?;
+rustlog::info!(logger: logger, "Worker started");
+logger.shutdown()?;
+# Ok(())
+# }
 ```
 
-Duration formatting:
+Rolling files resume the highest sequence on restart and apply retention to
+the configured prefix. Give each directory and prefix combination a single
+live owner. Call `shutdown()` to drain and join workers and report pending
+failures, including when using the process-wide logger.
 
-- `< 1_000 ns` → `NNN ns`
-- `< 1_000_000 ns` → `NNN us`
-- `< 1 s` → `M.us ms` (e.g. `1.234 ms`)
-- `< 60 s` → `S.mmm s` (e.g. `1.234 s`)
-- `< 3600 s` → `MmSS.mmm s` (e.g. `2m03.456s`)
-- `< 24 h` → `HhMMmSS.mmm s` (e.g. `1h02m03.456s`)
-- `≥ 24 h` → `Dd HHhMMmSS.mmm s`
+## Ecosystem adapters
 
----
-
-## Colors (feature = `color`)
+Install `LogAdapter` before starting producers. Attach `TracingLayer` to
+an existing subscriber. Both can share the same logger with native calls.
+Use `TracingLayer::span_context(true)` to include enclosing span names and
+current attributes. JSON keeps them in a separate root-to-leaf `spans` array.
 
 ```rust
-set_color_mode(ColorMode::Always); // force ANSI
-set_color_mode(ColorMode::Never);  // disable
-set_color_mode(ColorMode::Auto);   // Stdout/Stderr use TTY detect; Writer = no color
+# #[cfg(all(feature = "log", feature = "tracing"))]
+# fn configure() -> Result<(), Box<dyn std::error::Error>> {
+use rustlog::{LogAdapter, Logger, TracingLayer};
+use tracing_subscriber::prelude::*;
+
+let logger = Logger::builder().build()?;
+LogAdapter::new(logger.clone()).install()?;
+let subscriber = tracing_subscriber::registry().with(TracingLayer::new(logger.clone()));
+tracing::subscriber::with_default(subscriber, || {
+    log::info!(code = 200; "Via the facade");
+    tracing::info!(code = 200, "Via the event layer");
+});
+logger.flush()?;
+# Ok(())
+# }
 ```
 
-Env override (read by `init_from_env()`):
+Keep tracing's `log-always` feature off when collecting both interfaces.
+That feature mirrors tracing events as ordinary facade records without a
+source marker. The layer skips `tracing-log` bridge events by default.
+Opt in via `include_log_events(true)` when routing the facade through that
+bridge.
 
-```bash
-RUST_LOG_COLOR=always|never|auto
-```
+## Cargo features
 
----
+| Feature | Functionality | Direct normal dependencies |
+| --- | --- | --- |
+| Default | Local and global logging, structured fields, filters, text, output, timers | None |
+| `json` | Newline-delimited JSON | None |
+| `systemd` | Journal stream severity prefixes | None |
+| `rolling` | Size-based rolling files | None |
+| `non-blocking` | Bounded background output | None |
+| `localtime` | System-local timestamps | `time` |
+| `log` | Facade adapter | `log` |
+| `tracing` | Subscriber layer and bridge detection | `tracing`, `tracing-subscriber`, `tracing-log` |
 
-## Timestamps (feature = `timestamp`)
+Default builds have zero direct or transitive normal or build dependencies.
+The checked-in lockfile makes this repository's checks reproducible.
+Downstream applications resolve their own lockfiles.
 
-Enable at runtime:
-
-```rust
-set_show_time(true);
-```
-
-- **UTC** format (default): `YYYY-MM-DD HH:MM:SS.mmmZ`
-- **Local time**: enable the `localtime` feature (if you turn it on in your build) to use the system local time.
-
-> The UTC path uses a correct Gregorian conversion with no external deps.
-
----
-
-## Thread id (feature = `thread-id`)
-
-Enable at runtime:
-
-```rust
-set_show_thread_id(true);
-```
-
----
-
-## File\:line and group tag
-
-```rust
-set_show_file_line(true); // include `<file:line>`
-// group tag is shown when you use info_group!(...) or scope_time!(label, ...)
-```
-
----
-
-## Application banner (app name & version)
-
-Use the `banner!()` macro to print your app’s name and version as a single info-level line.
-
-```rust
-use rustlog::*;
-
-fn main() {
-    set_target(Target::Stderr);
-    set_level(Level::Info);
-
-    banner!(); // -> "myapp v1.2.3"
-}
-```
-
-### Customize name/version explicitly
-
-If you don’t want to use Cargo metadata, pass strings directly:
-
-```rust
-banner!("myapp", "1.2.3");
-```
-
-`banner!()` is allocation-free and safe to call early during startup.
-
-## Environment variables
-
-Call `init_from_env()` once at startup to read these:
-
-| Variable             | Values                                        | Effect             |
-| -------------------- | --------------------------------------------- | ------------------ |
-| `RUST_LOG_LEVEL`     | `trace` `debug` `info` `warn` `error` `fatal` | Sets runtime level |
-| `RUST_LOG_COLOR`     | `always` `never` `auto`                       | Sets color mode    |
-| `RUST_LOG_SHOW_TID`  | `1` `true` *(case-insensitive)*               | Show thread id     |
-| `RUST_LOG_SHOW_TIME` | `1` `true` *(case-insensitive)*               | Show timestamp     |
-
-Example:
-
-```bash
-RUST_LOG_LEVEL=debug RUST_LOG_COLOR=auto RUST_LOG_SHOW_TIME=1 cargo run
-```
-
----
-
-## Local Instance
-
-Enable multiple logger instances with independent settings while keeping the root API (`rustlog::info!`, etc.) simple and unchanged for default usage.
-
-```rust
-rustlog::set_level(Level::Info);
-rustlog::info!("default path");
-
-// local instance
-use rustlog::local::{Logger, LoggerBuilder};
-use rustlog::local::info as linfo;
-let lg = Logger::builder().file("trace.log").set_level(Level::Trace).build_static()?;
-linfo!(&lg, "per-instance output");
-```
-
-## Testing tips
-
-- To capture output in tests, install a memory writer and select `Target::Writer` **before** the first log in that test binary.
-- Targets are set-once. Place target selection at the top of `main()` or in a per-test binary.
-- Each log line is emitted with a single `write_all`, guarded by a mutex to avoid interleaving across threads.
-
----
-
-## License
-
-Dual-licensed under **MIT** or **Apache-2.0** at your option.
-
-```
-SPDX-License-Identifier: MIT OR Apache-2.0
-```
-
-If you contribute, you agree to license your contributions under the same terms.
+Release history is in `CHANGELOG.md`. Rustlog is licensed under either the
+MIT license or Apache License 2.0, at your option. Both license texts ship
+with the crate.

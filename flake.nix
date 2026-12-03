@@ -33,7 +33,8 @@
           packages = with pkgs; [
             llvmPackages_latest.llvm
             cargo-llvm-cov
-            gnuplot
+            actionlint
+            jq
           ];
           shellHook = ''
             export LLVM_COV=$(which llvm-cov)
